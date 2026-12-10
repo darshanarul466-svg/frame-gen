@@ -57,10 +57,16 @@ Use `-j 1` if the build runs out of memory.
 
 ```
 README.md
-rust/gfs-viz/   existing live and replay viewer (starting point for fg-sim)
+kaggle/
+  README.md                     how to run the notebooks on Kaggle
+  fg_common.py                  shared helpers (data, metrics, models, LoRA, fit check)
+  01_setup_download.ipynb       downloads student, teacher and data with progress bars
+  02_label_with_teacher.ipynb   teacher labels every crop before training (labels.csv)
+  03_train.ipynb                train/val split, distillation, reward fine-tune, live plots
+rust/gfs-viz/                   existing live and replay viewer (starting point for fg-sim)
 ```
 
-Planned: `kaggle/` notebooks, `models/` export scripts, `rust/fg-sim/`.
+Planned: `models/` export scripts, `rust/fg-sim/`.
 
 ## Open questions
 
