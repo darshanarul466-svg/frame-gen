@@ -1,0 +1,16 @@
+[package]
+name = "gfs-viz"
+version = "0.1.0"
+edition = "2021"
+description = "Live and replay visualizer for Gradient-Free Surgery on Sparse and Dense Minds"
+license = "MIT"
+
+[dependencies]
+eframe = "0.38"
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
