@@ -286,10 +286,14 @@ impl State {
                         ly.accepted += 1;
                     }
                 }
-                if accepted && !was_control {
+                if !was_control {
                     if let Some(ed) = self.editors.get_mut(&ed_name) {
-                        ed.accepted += 1;
-                        ed.last = "accepted".into();
+                        if accepted {
+                            ed.accepted += 1;
+                            ed.last = "accepted".into();
+                        } else {
+                            ed.last = "rejected".into();
+                        }
                     }
                 }
                 let v = e.str("version_after");
@@ -352,8 +356,9 @@ impl State {
         }
     }
 
-    pub fn expire(&mut self, now: f64) {
-        self.particles.retain(|p| now < p.born + p.life);
+    /// Drop particles that have finished. `scale` stretches their life in event time (see App::life_scale).
+    pub fn expire(&mut self, now: f64, scale: f64) {
+        self.particles.retain(|p| now < p.born + p.life * scale);
     }
 }
 
@@ -384,7 +389,7 @@ mod tests {
         s.apply(&ev(r#"{"t":5,"kind":"revert","from":"v1","to":"v0","reason":"merge test","layers":[20]}"#));
         assert_eq!(s.last_good, "v0");
         assert_eq!(s.layers[20].accepted, 0);
-        s.expire(100.0);
+        s.expire(100.0, 1.0);
         assert!(s.particles.is_empty());
     }
 

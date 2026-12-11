@@ -36,6 +36,11 @@ pub struct App {
     pub last_frame: Instant,
     pub fps: f32,
     pub paths: Vec<PathBuf>,
+    pub anim: view::Anim,
+    /// how much longer (in event time) flashes and particles last at the current replay speed,
+    /// so they stay on screen for the same real time at any speed
+    pub life_scale: f64,
+    pub prof: (f64, u32),
 }
 
 pub fn unix_now() -> f64 {
@@ -43,7 +48,7 @@ pub fn unix_now() -> f64 {
 }
 
 impl App {
-    pub fn new(paths: Vec<PathBuf>, replay: bool, max_particles: usize) -> Self {
+    pub fn new(paths: Vec<PathBuf>, replay: bool, max_particles: usize, max_lines: usize) -> Self {
         let mut app = App {
             feed: Feed::new(paths.clone()),
             events: Vec::new(),
@@ -59,6 +64,9 @@ impl App {
             last_frame: Instant::now(),
             fps: 0.0,
             paths,
+            anim: view::Anim::new(max_lines),
+            life_scale: 1.0,
+            prof: (0.0, 0),
         };
         app.poll();
         if let Some(first) = app.events.first() {
@@ -143,15 +151,29 @@ impl App {
                 self.apply_until(self.replay_t);
             }
         }
+        self.life_scale = match self.mode {
+            Mode::Live => 1.0,
+            Mode::Replay => self.speed.clamp(1.0, 120.0),
+        };
         let c = self.clock();
-        self.state.expire(c);
+        self.state.expire(c, self.life_scale);
     }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
         self.tick();
+        let t0 = Instant::now();
         view::draw(self, ui);
+        if std::env::var_os("GFS_PROFILE").is_some() {
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            self.prof.0 += ms;
+            self.prof.1 += 1;
+            if self.prof.1 == 60 {
+                eprintln!("draw: {:.2} ms per frame (cpu, avg of 60)", self.prof.0 / 60.0);
+                self.prof = (0.0, 0);
+            }
+        }
         ui.ctx().request_repaint();
     }
 }
@@ -160,6 +182,10 @@ fn main() -> eframe::Result<()> {
     let mut paths = Vec::new();
     let mut replay = false;
     let mut max_particles = 20_000usize;
+    let mut max_lines = 14_000usize;
+    let mut start_at: Option<f64> = None;
+    let mut play = false;
+    let mut speed: Option<f64> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -167,8 +193,24 @@ fn main() -> eframe::Result<()> {
             "--max-particles" => {
                 max_particles = args.next().and_then(|x| x.parse().ok()).unwrap_or(max_particles);
             }
+            "--max-lines" => {
+                max_lines = args.next().and_then(|x| x.parse().ok()).unwrap_or(max_lines);
+            }
+            "--at" => {
+                start_at = args.next().and_then(|x| x.parse().ok());
+                replay = true;
+            }
+            "--play" => {
+                play = true;
+                replay = true;
+            }
+            "--speed" => {
+                speed = args.next().and_then(|x| x.parse().ok());
+            }
             "-h" | "--help" => {
-                println!("usage: gfs-viz [--replay] [--max-particles N] PATH...\n  PATH: a .jsonl event file or a folder of them");
+                println!(
+                    "usage: gfs-viz [--replay] [--play] [--speed X] [--at SECONDS] [--max-lines N] [--max-particles N] PATH...\n  PATH: a .jsonl event file or a folder of them\n  --max-lines N: lines in the network web (default 14000); lower it if the PC struggles"
+                );
                 return Ok(());
             }
             _ => paths.push(PathBuf::from(a)),
@@ -180,13 +222,24 @@ fn main() -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 760.0])
+            .with_inner_size([1360.0, 800.0])
             .with_title("Gradient-Free Surgery"),
         ..Default::default()
     };
     eframe::run_native(
         "gfs-viz",
         options,
-        Box::new(move |_cc| Ok(Box::new(App::new(paths, replay, max_particles)))),
+        Box::new(move |cc| {
+            view::style(&cc.egui_ctx);
+            let mut app = App::new(paths, replay, max_particles, max_lines);
+            if let Some(x) = speed {
+                app.speed = x.clamp(0.25, 600.0);
+            }
+            if let Some(at) = start_at {
+                app.replay_t = app.t_range().0 + at;
+            }
+            app.playing = play;
+            Ok(Box::new(app))
+        }),
     )
 }

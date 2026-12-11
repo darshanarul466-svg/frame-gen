@@ -3,16 +3,27 @@
 Live and replay visualizer for **Gradient-Free Surgery on Sparse and Dense Minds**.
 It watches the event logs written by the Kaggle GPU worker and the orchestrator on your PC, and draws:
 
-- **Opus (lead)** at the top, linked to each **Haiku editor** it has assigned.
-- **35 columns, one per Gemma 4 E2B layer**, each showing the 64 most active MLP neurons from the latest probe
-  (brighter and larger = more active). Carved layers (20, 24, 28, 32 in arm M) also show a 4x4 grid of the
-  16 experts, coloured by how often the router picks each one.
-- **Edits as they happen**: when an editor submits a candidate, particles fly from that editor to the neurons
-  its delta changes most. A column outline turns **amber** while a candidate on that layer is being judged,
-  **green** when an edit there is accepted, and flashes **red** when the judge reverts it.
+- **Opus (lead)** at the top as a glowing core with one bead orbiting it per editor, and the **Haiku editors**
+  on an arc under it. Each editor has its own colour, a halo and a spinning ring while it is working, its
+  target layer and expert, and a small badge for what it just did (practice result, judging, accepted,
+  rejected). Light flows along the links from Opus to each editor, and a faint line runs from each editor
+  down to the layer it is working on.
+- **35 columns, one per Gemma 4 E2B layer**, each a chain of the 64 most active MLP neurons from the latest
+  probe (bigger and whiter = more active), under a dark triangle with the layer number. Every neuron fans
+  out to neurons one to three layers on, and those lines are drawn with additive light, so where many cross
+  they add up from deep orange to yellow. A slow wave of brightness runs from the first layer to the last.
+  Carved layers (20, 24, 28, 32 in arm M) are marked MoE and show a 4x4 grid of the 16 experts, coloured by
+  how often the router picks each one.
+- **Edits as they happen**: when an editor submits a candidate, comets fly from that editor to the neurons
+  its delta changes most, and the lines through those neurons flare as they land. A layer turns **amber**
+  (pulsing) while a candidate on it is being judged, **green** when an edit there is accepted, and flashes
+  **red** when the judge reverts it.
 - Right panel: arm, round, last good version, spend so far, a score chart (judge scores only),
-  one line per editor (hypothesis, layer and expert, practice checks, best practice result, submissions,
+  each editor (hypothesis, layer and expert, practice checks, best practice result, submissions,
   acceptances), the version lineage, and a log of every verdict with the judge's reason.
+
+Everything that moves is eased over real time, so nothing jumps. In replay, flashes and comets are
+stretched with the replay speed, so they stay on screen about as long at 50x as at 1x.
 
 It never talks to Kaggle, Hugging Face or Anthropic. It only reads `.jsonl` files on disk, so it cannot
 change a run. The queue sync on your PC (`queue_sync.py`) brings the worker's events down into
@@ -51,7 +62,16 @@ python3 tools/make_demo.py /tmp/live.jsonl --live & ./target/release/gfs-viz /tm
 ```
 
 Each PATH can be a `.jsonl` file or a folder; folders are searched up to 3 levels deep for `*.jsonl`.
-`--max-particles N` caps the flying particles (default 20000); lower it if the PC struggles.
+
+Options:
+
+- `--max-lines N`: lines in the network web (default 14000). Lower it, for example to 8000, if the PC struggles.
+- `--max-particles N`: caps the flying comets (default 20000).
+- `--play`, `--speed X`, `--at SECONDS`: start a replay playing, at a speed, from a point in the run.
+- `GFS_PROFILE=1` in the environment prints how long each frame takes to build on the CPU.
+
+Building the whole picture takes about 1.5 to 2 ms of CPU per frame on the test machine (13,000 lines,
+2,240 neurons, 8 editors). The big meshes are reused from frame to frame, so it does not allocate as it runs.
 
 ## Event format
 
@@ -87,6 +107,6 @@ Cargo.toml
 src/main.rs     app, live and replay clock, command line
 src/feed.rs     tails .jsonl files, reading only complete lines
 src/state.rs    turns events into what is on screen (same events in the same order give the same picture)
-src/view.rs     drawing: layers, experts, editors, particles, side panel, controls
+src/view.rs     drawing: the line web, layers, experts, agents, comets, side panel, controls, easing
 tools/make_demo.py   writes a demo event log
 ```
