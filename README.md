@@ -1,6 +1,6 @@
 # Frame generation
 
-Real-time 2x frame generation and detail upscaling (720p to 1080p) for a laptop with an AMD Radeon 860M, as one small neural model of about 0.3M weights. Trained on Kaggle (2x T4); a Rust app on a separate old Linux box watches the training live.
+Real-time 2x frame generation and detail upscaling (720p to 1080p) for a laptop with an AMD Radeon 860M, as one small neural model of about 0.3M weights. Trained on Kaggle (2x T4) or Colab (one T4); a Rust app on a separate old Linux box watches the training live.
 
 Status: design done; model code written and exporting to ONNX; the three Kaggle notebooks run end to end on fake data on a CPU. Not trained yet, and the dataset's depth and camera parsers haven't been run on the real files yet (the first notebook prints a probe to check them). Full design: *Frame gen and detail upscaling model for the Radeon 860M* (Claude Doc).
 

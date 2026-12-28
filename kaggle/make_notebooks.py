@@ -33,6 +33,15 @@ def nb(cells):
 
 
 HELPERS = [
+    ("code", """
+# Colab only: keep everything in Google Drive, so a cut session loses nothing (Kaggle skips this)
+import os, sys
+if "google.colab" in sys.modules and os.environ.get("FG_SMOKE") != "1":
+    from google.colab import drive
+    drive.mount("/content/drive")
+    os.environ.setdefault("FG_WORK", "/content/drive/MyDrive/frame-gen")
+    print("working folder:", os.environ["FG_WORK"])
+"""),
     ("md", "Model and helper code shared by all three notebooks (written from `models/fgsr_model.py` and "
            "`kaggle/fg_common.py` in the repo; no need to read it)."),
     ("hidden", "%%writefile fgsr_model.py\n" + MODEL),
@@ -283,22 +292,40 @@ Trains the four small graphs (encoder, flow, upscaler, generator) in stages, the
 Low-resolution frames are made on the fly by nearest sampling with Halton jitter (aliased like a game, not blurred).
 Augmentation: flips and 90 degree turns (vectors turned too), playing backwards (synthetic only), colour and exposure,
 1 to 2% noise, motion-vector noise, 10% of sequences with no motion vectors, depth dropped 15% of the time.
-The split is by clip. Checkpoints every epoch, stops before Kaggle's 12-hour limit and resumes from `runs/last.pt`
-(attach this notebook's output and run again). Attach notebooks 1 and 2's outputs.
+The split is by clip (10% of clips held out for validation).
 
-**Metrics:** PSNR (dB, higher is better) of the upscaled real frames and of the generated frames, against bilinear
-upscaling and a 50/50 blend of the true neighbours as baselines. SSIM and LPIPS at the end.
+**What you see each epoch:** one line per epoch with the training and validation loss, training and validation PSNR,
+validation SSIM, the simple baseline, and a verdict on the fit, plus a plot of all of it. There is no "accuracy" for
+images; PSNR (dB, higher is better) plays that part and SSIM (0 to 1, higher is better) checks structure. The baselines
+are bilinear upscaling for real frames and a 50/50 blend of the true neighbours for generated frames: the model is
+only useful once validation is above them. The verdict reads:
+- **UNDERFITTING**: train and validation both at or below the baseline. Normal for the first epochs.
+- **GOOD FIT**: train and validation rise together.
+- **STARTING TO OVERFIT**: train is more than 1 dB above validation.
+- **OVERFITTING**: train keeps improving while validation stalls or its loss rises; the stage stops and keeps its best weights.
+- **PLATEAU**: no validation gain for 3 epochs; the stage stops.
+LPIPS (lower is better) is added at the end.
+
+**Kaggle:** attach notebooks 1 and 2's outputs. Checkpoints every epoch and every `CKPT_EVERY_MIN` minutes; it stops
+before the 12-hour limit and resumes from `runs/last.pt` (attach this notebook's output and run again).
+
+**Colab (one T4):** Runtime > Change runtime type > T4 GPU, then Run all. Everything lives in Google Drive under
+`MyDrive/frame-gen` (run notebooks 1 and 2 there first, or copy their `fg_data` and `labels` folders in). The data is
+copied to the Colab machine once per session for speed. A checkpoint goes to Drive every `CKPT_EVERY_MIN` minutes, mid-epoch
+too, so if Colab cuts the session, run all again and it carries on from the last checkpoint. Expect several sessions.
 """),
     ("code", """
 # Settings
+import os
 SIZE = "std"              # "std" (311k parameters) or "lite" (139k)
-BATCH = 8
-WORKERS = 4
+BATCH = 8                 # fits one T4 (16 GB); lower it if you run out of GPU memory
+WORKERS = min(4, os.cpu_count() or 2)   # Colab has 2 CPUs, Kaggle 4
 LR = 2e-4
 WEIGHT_DECAY = 1e-4
 EPOCHS = {"S1": 6, "S2": 8, "S3": 12, "S4": 4}
 LOSS_W = {"lap": 0.5, "flow": 0.05, "temporal": 0.5, "lpips": 0.05}
-TIME_BUDGET_H = 11.3      # stop and save before Kaggle's 12-hour limit
+TIME_BUDGET_H = 11.3      # stop and save before Kaggle's 12-hour limit (Colab may cut sooner; checkpoints cover that)
+CKPT_EVERY_MIN = 15       # also save mid-epoch this often, so a cut session loses at most this much
 USE_QRISP_TEST = False    # QRISP is research use only: test with it, never train on it
 QRISP_RESEARCH_USE_OK = False   # set True only if your use of QRISP is research use
 """),
@@ -313,11 +340,13 @@ found = fg.find_inputs()
 for need, key, dst in (("notebook 1", "index_csv", fg.DATA), ("notebook 2", "labels_csv", fg.LABELS)):
     if not any(dst.glob("*.csv")):
         if found[key] is None:
-            raise SystemExit(f"Attach {need}'s output.")
+            raise SystemExit(f"No data from {need}. Kaggle: attach its output. Colab: run it first with the same Drive folder.")
         fg.adopt_input_dir(found[key].parent, dst)
 labelled = {r["seq_id"] for r in fg.read_csv(fg.LABELS / "labels.csv")}
 rows = [r for r in fg.read_csv(fg.DATA / "index.csv") if r["seq_id"] in labelled]
 tr_rows, va_rows = fg.split_by_clip(rows, val_frac=0.1)
+if fg.ON_COLAB and not fg.SMOKE:
+    fg.use_local_copy()
 print(f"{len(rows)} labelled sequences: {len(tr_rows)} train, {len(va_rows)} validation "
       f"({len({r['clip_id'] for r in va_rows})} clips held out)")
 dev = fg.device()
@@ -333,7 +362,7 @@ print("Unreal fine-tuning:", f"{len(unreal)} sequences" if dl_un else "skipped (
 """),
     ("md", "## Model, checkpoints, scoring and the live plot"),
     ("code", """
-import pandas as pd, matplotlib.pyplot as plt
+import itertools, pandas as pd, matplotlib.pyplot as plt
 from IPython.display import clear_output
 fg.seed_everything(0)
 model = fg.FGSR(SIZE).to(dev)
@@ -342,7 +371,7 @@ print("parameters:", fg.count_params(model))
 CKPT_LAST, CKPT_BEST = fg.RUNS / "last.pt", fg.RUNS / "best.pt"
 STAGES = ["S1", "S2", "S3"] + (["S4"] if dl_un else [])
 TRAINS = {"S1": ["sr"], "S2": ["enc", "flow", "synth"], "S3": ["enc", "flow", "sr", "synth"], "S4": ["enc", "flow", "sr", "synth"]}
-state = {"stage_i": 0, "epoch": 0, "history": [], "best": {}, "done": False}
+state = {"stage_i": 0, "epoch": 0, "history": [], "best": {}, "done": False, "partial": None}
 if not CKPT_LAST.exists() and found["last_ckpt"]:
     shutil.copy(found["last_ckpt"], CKPT_LAST)
     for p in found["last_ckpt"].parent.glob("*"):
@@ -382,51 +411,72 @@ if CKPT_LAST.exists():
 def main_psnr(stage, pr, pm):
     return pr if stage == "S1" else (pm if stage == "S2" else 0.5 * (pr + pm))
 
+def stage_w(stage, epoch):
+    \"\"\"Loss weights for a stage: no LPIPS in S1 and S2, and only in the last third of S3.\"\"\"
+    w = dict(LOSS_W)
+    if stage in ("S1", "S2") or (stage == "S3" and epoch < EPOCHS["S3"] * 2 // 3):
+        w["lpips"] = 0
+    return w
+
+def base_for(stage, br, bm):
+    return main_psnr(stage, br, bm)
+
 @torch.no_grad()
-def evaluate(dl, stage, full=False, max_batches=None):
+def evaluate(dl, stage, w=None, full=False, max_batches=None):
+    \"\"\"Validation: loss (same weights as training), PSNR, SSIM and the baselines. full adds LPIPS.\"\"\"
     model.eval()
-    agg = {"psnr_real": [], "psnr_mid": [], "base_real": [], "base_mid": [], "ssim_real": [], "ssim_mid": [], "lpips_mid": []}
+    agg = {k: [] for k in ("loss", "psnr_real", "psnr_mid", "base_real", "base_mid", "ssim_real", "ssim_mid", "lpips_mid")}
     for i, b in enumerate(dl):
         if max_batches and i >= max_batches:
             break
         b = fg.to_dev(b, dev)
         with torch.autocast(dev.type, dtype=torch.float16, enabled=pin):
             p = fg.run_stage(model, b, stage)
+            if w is not None:
+                agg["loss"].append(float(fg.compute_loss(p, b, w, perc if w.get("lpips", 0) > 0 else None)[0]))
         br, bm = fg.baselines(b)
         agg["base_real"].append(br); agg["base_mid"].append(bm)
         if "hr" in p:
-            agg["psnr_real"].append(fg.psnr(fg._flat(p["hr"]), fg._flat(b["hr_real"])).mean().item())
+            pr, tr = fg._flat(p["hr"]).float(), fg._flat(b["hr_real"])
+            agg["psnr_real"].append(fg.psnr(pr, tr).mean().item())
+            agg["ssim_real"].append(fg.ssim(pr, tr).mean().item())
         if "mid" in p:
-            agg["psnr_mid"].append(fg.psnr(fg._flat(p["mid"]), fg._flat(b["hr_mid"])).mean().item())
-        if full:
-            if "hr" in p:
-                agg["ssim_real"].append(fg.ssim(fg._flat(p["hr"]), fg._flat(b["hr_real"])).mean().item())
-            if "mid" in p:
-                agg["ssim_mid"].append(fg.ssim(fg._flat(p["mid"]), fg._flat(b["hr_mid"])).mean().item())
-                agg["lpips_mid"].append(perc(fg._flat(p["mid"]).float(), fg._flat(b["hr_mid"]).float()).mean().item())
+            pm, tm = fg._flat(p["mid"]).float(), fg._flat(b["hr_mid"])
+            agg["psnr_mid"].append(fg.psnr(pm, tm).mean().item())
+            agg["ssim_mid"].append(fg.ssim(pm, tm).mean().item())
+            if full:
+                agg["lpips_mid"].append(perc(pm, tm.float()).mean().item())
     model.train()
     return {k: (float(np.mean(v)) if v else float("nan")) for k, v in agg.items()}
 
 def live_plot(stage):
     clear_output(wait=True)
     h = pd.DataFrame(state["history"])
-    fig, ax = plt.subplots(1, 2, figsize=(13, 4))
-    for st, g in h.groupby("stage"):
-        ax[0].plot(g.step, g.train_psnr, "--", label=f"{st} train"); ax[0].plot(g.step, g.val_psnr, "-", label=f"{st} val")
-    ax[0].set_title("main PSNR per stage (dB)"); ax[0].legend(fontsize=7); ax[0].set_xlabel("epoch")
-    ax[1].plot(h.step, h.val_psnr_real, label="upscaled real frames"); ax[1].plot(h.step, h.val_psnr_mid, label="generated frames")
-    ax[1].plot(h.step, h.base_real, ":", label="bilinear upscale"); ax[1].plot(h.step, h.base_mid, ":", label="50/50 blend")
-    ax[1].set_title("validation PSNR vs baselines (dB)"); ax[1].legend(fontsize=7); ax[1].set_xlabel("epoch")
+    fig, ax = plt.subplots(1, 3, figsize=(17, 4))
+    for st, g in h.groupby("stage", sort=False):
+        l = ax[0].plot(g.step, g.train_loss, "--", label=f"{st} train")[0]
+        ax[0].plot(g.step, g.val_loss, "-", color=l.get_color(), label=f"{st} val")
+        l = ax[1].plot(g.step, g.train_psnr, "--", label=f"{st} train")[0]
+        ax[1].plot(g.step, g.val_psnr, "-", color=l.get_color(), label=f"{st} val")
+        ax[1].plot(g.step, g.base, ":", color=l.get_color(), label=f"{st} baseline")
+    ax[0].set_title("loss per epoch (lower is better)"); ax[0].set_yscale("log")
+    ax[1].set_title("PSNR per epoch, dB (higher is better)")
+    ax[2].plot(h.step, h.val_ssim_real, label="upscaled real frames"); ax[2].plot(h.step, h.val_ssim_mid, label="generated frames")
+    ax[2].set_title("validation SSIM (higher is better)")
+    for a in ax:
+        a.set_xlabel("epoch (all stages)"); a.legend(fontsize=7)
     plt.tight_layout(); plt.show()
+    for r in state["history"]:
+        print(r.get("summary", ""))
     rows = [r for r in state["history"] if r["stage"] == stage]
     label, why = fg.fit_status(rows)
-    print(f"[{stage}] {label}: {why}")
-    display(h.tail(6).round(3))
+    print(f"\\n[{stage}] {label}: {why}")
 """),
     ("md", "## Training"),
     ("code", """
 t_start = time.time()
 out_of_time = lambda: (time.time() - t_start) / 3600 > TIME_BUDGET_H
+last_save = time.time()
 model.train()
 while not state["done"] and not out_of_time():
     if state["stage_i"] >= len(STAGES):
@@ -436,13 +486,13 @@ while not state["done"] and not out_of_time():
     if opt is None:
         opt, sched = new_opt(stage)
     loader = dl_un if stage == "S4" else dl_tr
-    w = dict(LOSS_W)
-    if stage in ("S1", "S2"):
-        w["lpips"] = 0
-    if stage == "S3" and state["epoch"] < EPOCHS["S3"] * 2 // 3:
-        w["lpips"] = 0
-    tr_psnr, parts_sum, n = [], {}, 0
-    for b in loader:
+    w = stage_w(stage, state["epoch"])
+    part = state.get("partial") or {"steps": 0, "tr_psnr": [], "loss": 0.0, "parts": {}, "secs": 0.0}
+    t_ep = time.time()
+    if part["steps"]:
+        print(f"{stage} epoch {state['epoch'] + 1}: resuming after {part['steps']} of {len(loader)} batches")
+    cut_short = False
+    for b in itertools.islice(loader, max(0, len(loader) - part["steps"])):
         b = fg.to_dev(b, dev)
         with torch.autocast(dev.type, dtype=torch.float16, enabled=pin):
             p = fg.run_stage(model, b, stage)
@@ -455,25 +505,46 @@ while not state["done"] and not out_of_time():
         with torch.no_grad():
             pr = fg.psnr(fg._flat(p["hr"]), fg._flat(b["hr_real"])).mean().item() if "hr" in p else float("nan")
             pm = fg.psnr(fg._flat(p["mid"]), fg._flat(b["hr_mid"])).mean().item() if "mid" in p else float("nan")
-        tr_psnr.append(main_psnr(stage, pr, pm))
+        part["tr_psnr"].append(main_psnr(stage, pr, pm))
+        part["loss"] += float(loss.detach())
         for k, v in parts.items():
-            parts_sum[k] = parts_sum.get(k, 0) + v
-        n += 1
+            part["parts"][k] = part["parts"].get(k, 0) + v
+        part["steps"] += 1
+        if (time.time() - last_save) / 60 > CKPT_EVERY_MIN:       # mid-epoch checkpoint
+            part["secs"] += time.time() - t_ep; t_ep = time.time()
+            state["partial"] = part; save(CKPT_LAST); last_save = time.time()
+            print(f"  checkpoint: {stage} epoch {state['epoch'] + 1}, batch {part['steps']}/{len(loader)}")
         if out_of_time():
+            cut_short = True
             break
-    v = evaluate(dl_va, stage)
-    row = {"stage": stage, "epoch": state["epoch"], "step": len(state["history"]), "train_psnr": float(np.nanmean(tr_psnr)),
-           "val_psnr": main_psnr(stage, v["psnr_real"], v["psnr_mid"]), "val_psnr_real": v["psnr_real"],
-           "val_psnr_mid": v["psnr_mid"], "base_real": v["base_real"], "base_mid": v["base_mid"],
-           **{f"loss_{k}": s / max(n, 1) for k, s in parts_sum.items()}}
+    if cut_short:                     # out of time mid-epoch: keep the partial epoch and stop
+        part["secs"] += time.time() - t_ep
+        state["partial"] = part; save(CKPT_LAST)
+        break
+    n = max(part["steps"], 1)
+    v = evaluate(dl_va, stage, w)
+    row = {"stage": stage, "epoch": state["epoch"] + 1, "step": len(state["history"]),
+           "train_loss": part["loss"] / n, "val_loss": v["loss"],
+           "train_psnr": float(np.nanmean(part["tr_psnr"])), "val_psnr": main_psnr(stage, v["psnr_real"], v["psnr_mid"]),
+           "base": base_for(stage, v["base_real"], v["base_mid"]),
+           "val_psnr_real": v["psnr_real"], "val_psnr_mid": v["psnr_mid"], "base_real": v["base_real"], "base_mid": v["base_mid"],
+           "val_ssim_real": v["ssim_real"], "val_ssim_mid": v["ssim_mid"],
+           "lr": sched.get_last_lr()[0], "minutes": (part["secs"] + time.time() - t_ep) / 60,
+           **{f"loss_{k}": s / n for k, s in part["parts"].items()}}
+    label, _ = fg.fit_status([r for r in state["history"] if r["stage"] == stage] + [row])
+    ssim_v = np.nanmean([row["val_ssim_real"], row["val_ssim_mid"]])
+    row["fit"] = label
+    row["summary"] = (f"{stage} epoch {row['epoch']}/{EPOCHS[stage]} | loss train {row['train_loss']:.4f} val {row['val_loss']:.4f}"
+                      f" | PSNR train {row['train_psnr']:.2f} val {row['val_psnr']:.2f} dB (baseline {row['base']:.2f})"
+                      f" | SSIM val {ssim_v:.3f} | {row['minutes']:.1f} min | {label}")
     state["history"].append(row)
-    fg.log_event("epoch", **{k: v for k, v in row.items()})
+    state["partial"] = None
+    fg.log_event("epoch", **{k: x for k, x in row.items() if k != "summary"})
     if row["val_psnr"] > state["best"].get(stage, -1e9):
         state["best"][stage] = row["val_psnr"]
         torch.save({"model": model.state_dict(), "stage": stage, "row": row, "size": SIZE}, CKPT_BEST)
         torch.save({"model": model.state_dict(), "stage": stage, "row": row, "size": SIZE}, fg.RUNS / f"best_{stage}.pt")
     state["epoch"] += 1
-    label, _ = fg.fit_status([r for r in state["history"] if r["stage"] == stage])
     if state["epoch"] >= EPOCHS[stage] or label in ("OVERFITTING", "PLATEAU"):
         if (fg.RUNS / f"best_{stage}.pt").exists():      # carry the stage's best weights forward, not its last
             model.load_state_dict(torch.load(fg.RUNS / f"best_{stage}.pt", map_location=dev, weights_only=False)["model"])
@@ -483,14 +554,14 @@ while not state["done"] and not out_of_time():
             opt, sched = new_opt(STAGES[state["stage_i"]])
         else:
             state["done"] = True
-    save(CKPT_LAST)
-    pd.DataFrame(state["history"]).to_csv(fg.RUNS / "history.csv", index=False)
+    save(CKPT_LAST); last_save = time.time()
+    pd.DataFrame(state["history"]).drop(columns=["summary"], errors="ignore").to_csv(fg.RUNS / "history.csv", index=False)
     live_plot(stage)
-print("finished" if state["done"] else "out of time; attach this output and run again to continue")
+print("finished" if state["done"] else "stopped to save time; run again (Kaggle: attach this output first) to continue")
 """),
     ("md", "## Full validation and the QRISP test (research use only)"),
     ("code", """
-final = evaluate(dl_va, "S3", full=True)
+final = evaluate(dl_va, "S3", stage_w("S3", EPOCHS["S3"]), full=True)
 print({k: round(v, 4) for k, v in final.items()})
 fg.log_event("final", **final)
 if USE_QRISP_TEST and QRISP_RESEARCH_USE_OK and found["qrisp_root"]:

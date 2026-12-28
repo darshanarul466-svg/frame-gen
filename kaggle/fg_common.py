@@ -24,6 +24,7 @@ import random
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import time
 import zlib
@@ -44,8 +45,16 @@ from fgsr_model import FGSR, backwarp, resize_flow, depth_to_device, count_param
 
 SMOKE = os.environ.get("FG_SMOKE", "0") == "1"
 ON_KAGGLE = Path("/kaggle/working").exists()
-WORK = Path(os.environ.get("FG_WORK", "/kaggle/working" if ON_KAGGLE else "./fg_work")).resolve()
-INPUT_ROOT = Path(os.environ.get("FG_INPUT", "/kaggle/input"))
+ON_COLAB = "google.colab" in sys.modules or "COLAB_RELEASE_TAG" in os.environ
+if ON_KAGGLE:
+    _default_work = "/kaggle/working"
+elif ON_COLAB:   # the notebooks mount Google Drive first, so checkpoints outlive a cut Colab session
+    _default_work = "/content/drive/MyDrive/frame-gen" if Path("/content/drive/MyDrive").exists() else "/content/fg_work"
+else:
+    _default_work = "./fg_work"
+WORK = Path(os.environ.get("FG_WORK", _default_work)).resolve()
+# Attached inputs: Kaggle's input folder, or WORK/inputs elsewhere (on Colab, put Unreal renders and QRISP there)
+INPUT_ROOT = Path(os.environ.get("FG_INPUT", "/kaggle/input" if ON_KAGGLE else str(WORK / "inputs")))
 DATA = WORK / "fg_data"          # seq/*.npz + index.csv + clips.csv
 SEQ = DATA / "seq"
 LABELS = WORK / "labels"         # labels/*.npz + labels.csv
@@ -68,6 +77,21 @@ LR_CROP = int(HR_CROP / SCALE)
 def ensure_dirs():
     for d in (WORK, DATA, SEQ, LABELS, RUNS, EVENTS, TMP):
         d.mkdir(parents=True, exist_ok=True)
+
+
+def use_local_copy(dst="/content/fg_local"):
+    """Colab: copies the sequences and labels from Google Drive to the machine's own disk once per session, because
+    reading thousands of small files through Drive is slow. Checkpoints still go to Drive."""
+    global SEQ, LABELS
+    dst = Path(dst)
+    for name, src in (("seq", SEQ), ("labels", LABELS)):
+        out = dst / name
+        have = len(list(out.glob("*.npz"))) if out.exists() else 0
+        want = len(list(Path(src).glob("*.npz")))
+        if have != want:
+            shutil.copytree(src, out, dirs_exist_ok=True)
+        print(f"local copy of {name}: {want} files in {out}")
+    SEQ, LABELS = dst / "seq", dst / "labels"
 
 
 def seed_everything(seed=0):
@@ -1176,21 +1200,35 @@ def baselines(b):
 
 
 def fit_status(hist, patience=3, gap_warn_db=1.0):
-    """hist: rows of the current stage with train_psnr and val_psnr. Returns (label, explanation)."""
+    """Judges the fit from this stage's epochs. Each row needs train_psnr, val_psnr, train_loss, val_loss and base
+    (the simple baseline's PSNR: bilinear upscaling or a 50/50 blend). PSNR is the "accuracy" here: dB, higher is
+    better. Returns (label, explanation)."""
     if len(hist) < 2:
         return "WARMING UP", "Need two epochs in this stage before judging the fit."
     best_i = max(range(len(hist)), key=lambda i: hist[i]["val_psnr"])
     since = len(hist) - 1 - best_i
-    last = hist[-1]
+    last, prev = hist[-1], hist[-2]
     gap = last["train_psnr"] - last["val_psnr"]
-    if since >= patience and last["train_psnr"] > hist[best_i]["train_psnr"] + 0.1:
-        return "OVERFITTING", (f"Training PSNR keeps rising but validation hasn't improved for {since} epochs "
-                               f"(gap {gap:.2f} dB). The best checkpoint is kept; more clips or augmentation would help.")
+    base = last.get("base", float("nan"))
+    nan = float("nan")
+    vl = [r.get("val_loss", nan) for r in hist]
+    tl = [r.get("train_loss", nan) for r in hist]
+    vl_up = len(hist) >= 3 and vl[-1] > vl[-2] > vl[-3]       # False if any is nan
+    tl_down = len(hist) >= 3 and tl[-1] < tl[-3]
+    if (since >= patience and last["train_psnr"] > hist[best_i]["train_psnr"] + 0.1) or (vl_up and tl_down and since >= 2):
+        return "OVERFITTING", (f"Training keeps getting better but validation hasn't improved for {since} epochs "
+                               f"(train {gap:+.2f} dB above validation). The best checkpoint is kept and the stage "
+                               "ends; more clips or stronger augmentation would help.")
+    if math.isfinite(base) and last["val_psnr"] < base and last["train_psnr"] < base + 0.5:
+        return "UNDERFITTING", (f"Train ({last['train_psnr']:.2f} dB) and validation ({last['val_psnr']:.2f} dB) are both "
+                                f"still at or below the simple baseline ({base:.2f} dB). Normal in the first epochs; if "
+                                "it lasts, train longer, raise LR or use SIZE = \"std\".")
     if gap > gap_warn_db:
         return "STARTING TO OVERFIT", f"Training is {gap:.2f} dB above validation. Watch the next epochs."
     if since >= patience:
         return "PLATEAU", f"No validation gain for {since} epochs; this stage ends early."
-    return "GOOD FIT", f"Train and validation are moving together (gap {gap:.2f} dB)."
+    trend = "improving" if last["val_psnr"] >= prev["val_psnr"] else "dipped this epoch"
+    return "GOOD FIT", f"Train and validation move together (gap {gap:+.2f} dB); validation {trend}."
 
 
 # ---------------------------------------------------------------------------

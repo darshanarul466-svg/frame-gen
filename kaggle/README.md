@@ -9,7 +9,7 @@ that output to the next notebook.
 |---|---|---|
 | `01_setup_download.ipynb` | Streams NVIDIA's PhysicalAI digital-human scenes (video, metric depth, camera per frame), prints a probe of the first sample's files, and cuts each clip into 7-frame sequences at 720p scale with depth and camera-only motion vectors. Also checks for your Unreal renders and QRISP. | `fg_data/seq/*.npz`, `fg_data/index.csv`, `fg_data/clips.csv` |
 | `02_label_with_teacher.ipynb` | RAFT works out the flow between real frames both ways. Saves the teacher flow with an occlusion mask, and engine-like motion vectors (camera vectors where they agree with RAFT, RAFT on moving people). Resumable. | `labels/*.npz`, `labels/labels.csv` |
-| `03_train.ipynb` | Splits by clip, trains stages S1 to S3 on the synthetic data and S4 on your Unreal renders if attached, with live plots against bilinear and blend baselines and a fit status. Checkpoints every epoch, stops before the 12-hour limit and resumes from `runs/last.pt`. Optional QRISP test. Exports four ONNX graphs. | `runs/last.pt`, `runs/best.pt`, `runs/history.csv`, `runs/export/*.onnx`, `events/events.jsonl` |
+| `03_train.ipynb` | Splits by clip, trains stages S1 to S3 on the synthetic data and S4 on your Unreal renders if attached, with live plots against bilinear and blend baselines and a fit status. Prints one line per epoch (train and validation loss, PSNR, SSIM, baseline, fit verdict). Checkpoints every epoch and every 15 minutes, stops before the 12-hour limit and resumes from `runs/last.pt`, mid-epoch too. Optional QRISP test. Exports four ONNX graphs. | `runs/last.pt`, `runs/best.pt`, `runs/history.csv`, `runs/export/*.onnx`, `events/events.jsonl` |
 
 **Check the probe first.** The dataset card doesn't spell out the camera json or how depth is scaled in its 16-bit
 video, so `fg_common.py` guesses from key names and shapes, and picks the camera convention per clip by which one best
@@ -18,7 +18,16 @@ fitted and what depth it read. If most clips show `cam = none` or a strange `dep
 `_depth_scale` before the long run. Clips where they fail are still used, with RAFT-only vectors and no depth.
 
 **Accuracy** here means PSNR (dB, higher is better), SSIM (higher is better) and LPIPS (lower is better), for the upscaled
-real frames and the generated frames separately.
+real frames and the generated frames separately. Each epoch, notebook 3 compares training and validation and labels the
+fit: UNDERFITTING (both at or below the bilinear or blend baseline), GOOD FIT, STARTING TO OVERFIT (train over 1 dB
+above validation), OVERFITTING (validation stalls or its loss rises while training improves; the stage stops and keeps
+its best weights) or PLATEAU (no validation gain for 3 epochs; the stage stops).
+
+**Colab (one T4) instead of Kaggle:** open the notebooks in Colab, pick *Runtime > Change runtime type > T4 GPU* and run
+all. The first cell mounts Google Drive and keeps everything in `MyDrive/frame-gen`, so notebooks 1, 2 and 3 share
+their data without attaching anything; put Unreal renders and QRISP in `MyDrive/frame-gen/inputs`. Notebook 3 copies
+the data to the Colab machine once per session and saves a checkpoint to Drive every 15 minutes, so when Colab cuts the
+session, run all again and it carries on. Training takes several sessions on one T4.
 
 **Secrets:** if the NVIDIA dataset asks you to accept its terms, do that on its Hugging Face page and add your token in
 Kaggle under *Add-ons > Secrets* as `HF_TOKEN`. Nothing else needs a key.
