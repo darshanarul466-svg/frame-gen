@@ -45,7 +45,11 @@ from fgsr_model import FGSR, backwarp, resize_flow, depth_to_device, count_param
 
 SMOKE = os.environ.get("FG_SMOKE", "0") == "1"
 ON_KAGGLE = Path("/kaggle/working").exists()
-ON_COLAB = "google.colab" in sys.modules or "COLAB_RELEASE_TAG" in os.environ
+try:
+    import importlib.util as _ilu
+    ON_COLAB = not ON_KAGGLE and _ilu.find_spec("google.colab") is not None
+except (ImportError, ValueError):
+    ON_COLAB = False
 if ON_KAGGLE:
     _default_work = "/kaggle/working"
 elif ON_COLAB:   # the notebooks mount Google Drive first, so checkpoints outlive a cut Colab session
@@ -112,6 +116,11 @@ def hf_token():
     try:  # Kaggle: Add-ons > Secrets > HF_TOKEN
         from kaggle_secrets import UserSecretsClient
         return UserSecretsClient().get_secret("HF_TOKEN")
+    except Exception:
+        pass
+    try:  # Colab: the key icon > Secrets > HF_TOKEN, with notebook access on
+        from google.colab import userdata
+        return userdata.get("HF_TOKEN")
     except Exception:
         return None
 

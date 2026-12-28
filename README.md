@@ -84,11 +84,14 @@ models/
 kaggle/
   README.md                     how to run the notebooks on Kaggle, and the Unreal folder layout
   fg_common.py                  shared helpers: dataset streaming, depth and camera parsing, labels, training
-  make_notebooks.py             builds the three notebooks from the two .py files above
+  make_notebooks.py             builds the Kaggle and Colab notebooks from the two .py files above
   run_smoke.py                  runs all three notebooks on fake data on a CPU
   01_setup_download.ipynb       streams the NVIDIA dataset and cuts 7-frame sequences
   02_label_with_teacher.ipynb   RAFT teacher flow and engine-like motion vectors for every sequence
-  03_train.ipynb                stages S1 to S4, live plots, checkpoints, QRISP test, ONNX export
+  03_train.ipynb                stages S1 to S4, per-epoch train and validation metrics with a fit verdict, checkpoints, QRISP test, ONNX export
+colab/
+  README.md                     how to run them on Google Colab (one T4), saving everything to Google Drive
+  01, 02, 03 .ipynb             the same three notebooks for Colab (written by kaggle/make_notebooks.py)
 rust/gfs-viz/                   existing live and replay viewer (starting point for fg-sim)
 ```
 

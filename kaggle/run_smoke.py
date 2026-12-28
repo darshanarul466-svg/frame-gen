@@ -1,5 +1,5 @@
 """Runs the three notebooks end to end on tiny fake data on a CPU (FG_SMOKE=1), with small settings.
-Usage: python kaggle/run_smoke.py /tmp/fg_smoke"""
+Usage: python kaggle/run_smoke.py /tmp/fg_smoke [kaggle|colab]"""
 import os
 import re
 import sys
@@ -9,7 +9,7 @@ from pathlib import Path
 import nbformat
 from nbclient import NotebookClient
 
-src = Path(__file__).resolve().parent
+src = Path(__file__).resolve().parent.parent / (sys.argv[2] if len(sys.argv) > 2 else "kaggle")
 run = Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/fg_smoke")
 run.mkdir(parents=True, exist_ok=True)
 os.environ.update(FG_SMOKE="1", FG_WORK=str(run / "work"), FG_INPUT=str(run / "input"))

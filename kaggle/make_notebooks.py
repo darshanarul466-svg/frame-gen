@@ -1,7 +1,9 @@
-"""Builds the three Kaggle notebooks from the cell sources below.
+"""Builds the three Kaggle notebooks (kaggle/) and their Colab versions (colab/) from the cell sources below.
 
 Each notebook writes models/fgsr_model.py and kaggle/fg_common.py into hidden cells (%%writefile), so a notebook
-runs on its own on Kaggle without attaching the repo. Edit those two files, then run:
+runs on its own without attaching the repo. The Colab versions differ only where Colab differs: they mount Google
+Drive and keep everything in MyDrive/frame-gen, so a cut session loses nothing (see COLAB_TEXT below).
+Edit those two files or the cells here, then run:
     python kaggle/make_notebooks.py
 """
 from pathlib import Path
@@ -13,11 +15,17 @@ MODEL = (HERE.parent / "models" / "fgsr_model.py").read_text()
 COMMON = (HERE / "fg_common.py").read_text()
 
 
-def nb(cells):
+def nb(cells, target="kaggle", gpu=True):
     n = nbf.v4.new_notebook()
     n.metadata = {"kernelspec": {"name": "python3", "display_name": "Python 3", "language": "python"},
-                  "language_info": {"name": "python"},
-                  "kaggle": {"accelerator": "nvidiaTeslaT4", "isInternetEnabled": True, "isGpuEnabled": True}}
+                  "language_info": {"name": "python"}}
+    if target == "kaggle":
+        n.metadata["kaggle"] = {"accelerator": "nvidiaTeslaT4", "isInternetEnabled": True, "isGpuEnabled": True}
+    else:
+        n.metadata["colab"] = {"provenance": []}
+        if gpu:
+            n.metadata["accelerator"] = "GPU"
+            n.metadata["colab"]["gpuType"] = "T4"
     out = []
     for kind, src in cells:
         src = src.strip("\n")
@@ -32,16 +40,19 @@ def nb(cells):
     return n
 
 
-HELPERS = [
+COLAB_MOUNT = [
     ("code", """
-# Colab only: keep everything in Google Drive, so a cut session loses nothing (Kaggle skips this)
-import os, sys
-if "google.colab" in sys.modules and os.environ.get("FG_SMOKE") != "1":
+# Keep everything in Google Drive, so a cut Colab session loses nothing
+import os, importlib.util
+if importlib.util.find_spec("google.colab") and os.environ.get("FG_SMOKE") != "1":
     from google.colab import drive
     drive.mount("/content/drive")
     os.environ.setdefault("FG_WORK", "/content/drive/MyDrive/frame-gen")
     print("working folder:", os.environ["FG_WORK"])
 """),
+]
+
+HELPERS = [
     ("md", "Model and helper code shared by all three notebooks (written from `models/fgsr_model.py` and "
            "`kaggle/fg_common.py` in the repo; no need to read it)."),
     ("hidden", "%%writefile fgsr_model.py\n" + MODEL),
@@ -309,22 +320,18 @@ LPIPS (lower is better) is added at the end.
 **Kaggle:** attach notebooks 1 and 2's outputs. Checkpoints every epoch and every `CKPT_EVERY_MIN` minutes; it stops
 before the 12-hour limit and resumes from `runs/last.pt` (attach this notebook's output and run again).
 
-**Colab (one T4):** Runtime > Change runtime type > T4 GPU, then Run all. Everything lives in Google Drive under
-`MyDrive/frame-gen` (run notebooks 1 and 2 there first, or copy their `fg_data` and `labels` folders in). The data is
-copied to the Colab machine once per session for speed. A checkpoint goes to Drive every `CKPT_EVERY_MIN` minutes, mid-epoch
-too, so if Colab cuts the session, run all again and it carries on from the last checkpoint. Expect several sessions.
 """),
     ("code", """
 # Settings
 import os
 SIZE = "std"              # "std" (311k parameters) or "lite" (139k)
 BATCH = 8                 # fits one T4 (16 GB); lower it if you run out of GPU memory
-WORKERS = min(4, os.cpu_count() or 2)   # Colab has 2 CPUs, Kaggle 4
+WORKERS = min(4, os.cpu_count() or 2)   # data-loading processes
 LR = 2e-4
 WEIGHT_DECAY = 1e-4
 EPOCHS = {"S1": 6, "S2": 8, "S3": 12, "S4": 4}
 LOSS_W = {"lap": 0.5, "flow": 0.05, "temporal": 0.5, "lpips": 0.05}
-TIME_BUDGET_H = 11.3      # stop and save before Kaggle's 12-hour limit (Colab may cut sooner; checkpoints cover that)
+TIME_BUDGET_H = 11.3      # stop and save before Kaggle's 12-hour limit
 CKPT_EVERY_MIN = 15       # also save mid-epoch this often, so a cut session loses at most this much
 USE_QRISP_TEST = False    # QRISP is research use only: test with it, never train on it
 QRISP_RESEARCH_USE_OK = False   # set True only if your use of QRISP is research use
@@ -340,13 +347,11 @@ found = fg.find_inputs()
 for need, key, dst in (("notebook 1", "index_csv", fg.DATA), ("notebook 2", "labels_csv", fg.LABELS)):
     if not any(dst.glob("*.csv")):
         if found[key] is None:
-            raise SystemExit(f"No data from {need}. Kaggle: attach its output. Colab: run it first with the same Drive folder.")
+            raise SystemExit(f"Attach {need}'s output.")
         fg.adopt_input_dir(found[key].parent, dst)
 labelled = {r["seq_id"] for r in fg.read_csv(fg.LABELS / "labels.csv")}
 rows = [r for r in fg.read_csv(fg.DATA / "index.csv") if r["seq_id"] in labelled]
 tr_rows, va_rows = fg.split_by_clip(rows, val_frac=0.1)
-if fg.ON_COLAB and not fg.SMOKE:
-    fg.use_local_copy()
 print(f"{len(rows)} labelled sequences: {len(tr_rows)} train, {len(va_rows)} validation "
       f"({len({r['clip_id'] for r in va_rows})} clips held out)")
 dev = fg.device()
@@ -557,7 +562,7 @@ while not state["done"] and not out_of_time():
     save(CKPT_LAST); last_save = time.time()
     pd.DataFrame(state["history"]).drop(columns=["summary"], errors="ignore").to_csv(fg.RUNS / "history.csv", index=False)
     live_plot(stage)
-print("finished" if state["done"] else "stopped to save time; run again (Kaggle: attach this output first) to continue")
+print("finished" if state["done"] else "out of time; attach this output and run again to continue")
 """),
     ("md", "## Full validation and the QRISP test (research use only)"),
     ("code", """
@@ -593,7 +598,67 @@ else:
 ]
 
 
+# What changes in the Colab versions: (old text, new text), each must be found exactly once in that notebook
+COLAB_TEXT = {
+    "01": [
+        ("**What it saves**, in `/kaggle/working/fg_data`:",
+         "**What it saves**, in your Google Drive at `MyDrive/frame-gen/fg_data`:"),
+        ("are attached as inputs; this notebook\njust checks it can find them. The layout is in `kaggle/README.md`.",
+         "are read from `MyDrive/frame-gen/inputs`; this\nnotebook just checks it can find them. The layout is in `colab/README.md`."),
+        ("""**Kaggle settings:** Accelerator *GPU T4 x2*, Internet *on*. If the dataset asks you to accept its terms, accept them on
+its Hugging Face page and add your token under *Add-ons > Secrets* as `HF_TOKEN`. To keep the output, use
+*Save Version > Save & Run All*, then attach this notebook's output to notebook 2.""",
+         """**Colab settings:** this notebook needs no GPU, so keep a CPU runtime (*Runtime > Change runtime type > CPU*) and save
+your GPU time for notebooks 2 and 3. Click *Run all*; the first cell asks to connect Google Drive, and everything is
+saved in `MyDrive/frame-gen`. If the dataset asks you to accept its terms, accept them on its Hugging Face page and add
+your token in Colab's *Secrets* (the key icon on the left) as `HF_TOKEN`, with notebook access on. If Colab ends the
+session, click *Run all* again: clips already done are skipped."""),
+        ("Resumable: clips already in `clips.csv` are skipped. Kaggle keeps about 20 GB of output, and 3,000 sequences take\nabout 4 to 5 GB.",
+         "Resumable: clips already in `clips.csv` are skipped. 3,000 sequences take about 4 to 5 GB of your Drive (the free\n15 GB is enough)."),
+        ("No Unreal renders attached (look for fgsr_unreal.json).", "No Unreal renders in MyDrive/frame-gen/inputs (look for fgsr_unreal.json)."),
+        ('"not attached (test only, research use only)"', '"not in MyDrive/frame-gen/inputs (test only, research use only)"'),
+    ],
+    "02": [
+        ("Attach notebook 1's output. Resumable: sequences already in `labels/labels.csv` are skipped.",
+         "Uses notebook 1's data in your Google Drive (`MyDrive/frame-gen`). Needs a GPU: *Runtime > Change runtime type >\nT4 GPU*, then *Run all*. Resumable: sequences already in `labels/labels.csv` are skipped, so if Colab ends the session,\nclick *Run all* again."),
+        ('raise SystemExit("Attach notebook 1\'s output (it has fg_data/index.csv).")',
+         'raise SystemExit("Run notebook 1 first: there is no fg_data/index.csv in MyDrive/frame-gen yet.")'),
+    ],
+    "03": [
+        ("""**Kaggle:** attach notebooks 1 and 2's outputs. Checkpoints every epoch and every `CKPT_EVERY_MIN` minutes; it stops
+before the 12-hour limit and resumes from `runs/last.pt` (attach this notebook's output and run again).""",
+         """**Colab (one T4):** *Runtime > Change runtime type > T4 GPU*, then *Run all*. Everything lives in your Google Drive under
+`MyDrive/frame-gen`, where notebooks 1 and 2 left the data; the data is copied to the Colab machine once per session
+for speed. A checkpoint goes to Drive after every epoch and every `CKPT_EVERY_MIN` minutes, mid-epoch too, so if Colab
+ends the session, click *Run all* again and it carries on where it stopped. Expect several sessions."""),
+        ("TIME_BUDGET_H = 11.3      # stop and save before Kaggle's 12-hour limit",
+         "TIME_BUDGET_H = 11.5      # stop and save before Colab's 12-hour limit (it may end sooner; checkpoints cover that)"),
+        ('raise SystemExit(f"Attach {need}\'s output.")', 'raise SystemExit(f"Run {need} first: its data isn\'t in MyDrive/frame-gen yet.")'),
+        ("tr_rows, va_rows = fg.split_by_clip(rows, val_frac=0.1)\n",
+         "tr_rows, va_rows = fg.split_by_clip(rows, val_frac=0.1)\nif not fg.SMOKE:\n    fg.use_local_copy()      # reading thousands of small files from Drive is slow\n"),
+        ('"out of time; attach this output and run again to continue"', '"stopped before the time limit; click Run all again to continue"'),
+        ('print("Not finished yet. Attach this output and run again to continue.")', 'print("Not finished yet. Click Run all again to continue.")'),
+        ("Unreal renders (only if attached)", "Unreal renders (only if in `MyDrive/frame-gen/inputs`)"),
+    ],
+}
+
+
+def colab_cells(cells, key):
+    out = list(COLAB_MOUNT) + [(k, s) for k, s in cells]
+    for old, new in COLAB_TEXT[key]:
+        hits = [i for i, (k, s) in enumerate(out) if old in s]
+        assert len(hits) == 1, f"colab {key}: expected one cell with {old[:60]!r}, found {len(hits)}"
+        k, s = out[hits[0]]
+        assert s.count(old) == 1, f"colab {key}: {old[:60]!r} appears twice in one cell"
+        out[hits[0]] = (k, s.replace(old, new))
+    return out
+
+
 if __name__ == "__main__":
-    for name, cells in (("01_setup_download.ipynb", NB1), ("02_label_with_teacher.ipynb", NB2), ("03_train.ipynb", NB3)):
+    colab_dir = HERE.parent / "colab"
+    colab_dir.mkdir(exist_ok=True)
+    for name, cells, gpu in (("01_setup_download.ipynb", NB1, False), ("02_label_with_teacher.ipynb", NB2, True),
+                             ("03_train.ipynb", NB3, True)):
         nbf.write(nb(cells), HERE / name)
-        print("wrote", HERE / name)
+        nbf.write(nb(colab_cells(cells, name[:2]), "colab", gpu), colab_dir / name)
+        print("wrote", HERE / name, "and", colab_dir / name)

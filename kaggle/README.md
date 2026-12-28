@@ -23,11 +23,8 @@ fit: UNDERFITTING (both at or below the bilinear or blend baseline), GOOD FIT, S
 above validation), OVERFITTING (validation stalls or its loss rises while training improves; the stage stops and keeps
 its best weights) or PLATEAU (no validation gain for 3 epochs; the stage stops).
 
-**Colab (one T4) instead of Kaggle:** open the notebooks in Colab, pick *Runtime > Change runtime type > T4 GPU* and run
-all. The first cell mounts Google Drive and keeps everything in `MyDrive/frame-gen`, so notebooks 1, 2 and 3 share
-their data without attaching anything; put Unreal renders and QRISP in `MyDrive/frame-gen/inputs`. Notebook 3 copies
-the data to the Colab machine once per session and saves a checkpoint to Drive every 15 minutes, so when Colab cuts the
-session, run all again and it carries on. Training takes several sessions on one T4.
+**Colab (one T4) instead of Kaggle:** use the notebooks in `colab/`; they save everything to Google Drive and resume
+after a cut session. See `colab/README.md`.
 
 **Secrets:** if the NVIDIA dataset asks you to accept its terms, do that on its Hugging Face page and add your token in
 Kaggle under *Add-ons > Secrets* as `HF_TOKEN`. Nothing else needs a key.
